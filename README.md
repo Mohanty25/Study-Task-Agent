@@ -2,7 +2,7 @@
 
 Talk to a small AI assistant in plain English and it **does things for you**: it adds tasks, lists them and marks them done in a real database. You can watch every step it takes.
 
-![Study Task Agent screenshot](docs/screenshot.png)
+![Study Task Agent screenshot](docs/Screenshot.png)
 
 *Left: the chat. Under each reply you can see which tools the assistant used. Right: the tasks and the tool calls, read live from the database.*
 
