@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Study Task Agent</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f5f5f7; color: #222; }
+  header { padding: .8rem 1.2rem; background: #fff; border-bottom: 1px solid #ddd; }
+  header h1 { margin: 0; font-size: 1.1rem; }
+  main { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1rem; padding: 1rem; max-width: 1100px; margin: 0 auto; }
+  section { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 1rem; }
+  h3 { margin: 0 0 .6rem; font-size: .95rem; }
+  #log { height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: .5rem; margin-bottom: .6rem; }
+  .bubble { padding: .5rem .7rem; border-radius: 10px; max-width: 90%; white-space: pre-wrap; font-size: .92rem; }
+  .user { background: #dbe8ff; align-self: flex-end; }
+  .bot { background: #f0f0f2; align-self: flex-start; }
+  .steps { margin-top: .4rem; padding-top: .4rem; border-top: 1px dashed #bbb; font-family: ui-monospace, monospace; font-size: .75rem; color: #555; }
+  .row { display: flex; gap: .5rem; }
+  input[type=text] { flex: 1; padding: .5rem; border: 1px solid #ccc; border-radius: 6px; }
+  button { padding: .5rem .9rem; border: 0; border-radius: 6px; background: #2b6cff; color: #fff; cursor: pointer; }
+  button:disabled { background: #9db8f5; cursor: wait; }
+  .chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .6rem; }
+  .chip { background: #eef1f7; color: #333; font-size: .78rem; padding: .25rem .6rem; border-radius: 999px; }
+  table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+  th, td { text-align: left; padding: .3rem; border-bottom: 1px solid #eee; vertical-align: top; }
+  .done { text-decoration: line-through; color: #999; }
+  .bad { color: #c0392b; }
+  .muted { color: #888; font-size: .8rem; }
+  .stack { display: flex; flex-direction: column; gap: 1rem; }
+</style>
+</head>
+<body>
+<header><h1>Study Task Agent</h1></header>
+
+<main>
+  <section>
+    <h3>Chat</h3>
+    <div id="log"></div>
+    <div class="row">
+      <input type="text" id="msg" placeholder="Add a task to revise RAG notes by Sunday, high priority">
+      <button id="send" onclick="send()">Send</button>
+    </div>
+    <div class="chips">
+      <span class="chip" onclick="send(this.textContent)">What tasks do I have?</span>
+      <span class="chip" onclick="send(this.textContent)">Add a high priority task to revise RAG notes by Sunday</span>
+      <span class="chip" onclick="send(this.textContent)">Mark the RAG notes task as done</span>
+      <span class="chip" onclick="send(this.textContent)">Add a task called Study on 2026-02-31</span>
+    </div>
+  </section>
+
+  <div class="stack">
+    <section>
+      <h3>Tasks (from the tasks table)</h3>
+      <table id="tasks"></table>
+    </section>
+    <section>
+      <h3>Tool calls (from the tool_calls table)</h3>
+      <table id="calls"></table>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// Always escape text from the database or the model before putting it in HTML
+function esc(s) {
+  const map = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  return String(s ?? "").replace(/[&<>"']/g, c => map[c]);
+}
+
+function addBubble(kind, html) {
+  const div = document.createElement("div");
+  div.className = "bubble " + kind;
+  div.innerHTML = html;
+  $("log").appendChild(div);
+  $("log").scrollTop = $("log").scrollHeight;
+  return div;
+}
+
+async function loadTasks() {
+  const rows = await (await fetch("/tasks")).json();
+  $("tasks").innerHTML = "<tr><th>#</th><th>Title</th><th>Due</th><th>Priority</th><th>Status</th></tr>" +
+    (rows.length ? rows.map(t => {
+      const cls = t.status === "done" ? "done" : "";
+      return `<tr class="${cls}"><td>${t.id}</td><td>${esc(t.title)}</td><td>${esc(t.due_date || "-")}</td><td>${esc(t.priority)}</td><td>${esc(t.status)}</td></tr>`;
+    }).join("") : `<tr><td colspan="5" class="muted">No tasks yet</td></tr>`);
+}
+
+async function loadCalls() {
+  const rows = await (await fetch("/tool-calls")).json();
+  $("calls").innerHTML = "<tr><th>When</th><th>Tool</th><th>Result</th></tr>" +
+    (rows.length ? rows.map(c =>
+      `<tr><td>${esc(c.at)}</td><td class="${c.ok ? "" : "bad"}">${esc(c.tool)}</td><td>${esc(c.result)}</td></tr>`
+    ).join("") : `<tr><td colspan="3" class="muted">No tool calls yet</td></tr>`);
+}
+
+function renderReply(data) {
+  let html = esc(data.reply);
+  if (data.steps.length) {
+    html += `<div class="steps">` + data.steps.map(s =>
+      `&rarr; ${esc(s.tool)}(${esc(JSON.stringify(s.args))})<br>&larr; ${esc(s.result)}`
+    ).join("<br>") + `</div>`;
+  }
+  return html;
+}
+
+async function send(text) {
+  const message = (text ?? $("msg").value).trim();
+  if (!message) return;
+  addBubble("user", esc(message));
+  $("msg").value = "";
+  $("send").disabled = true;
+  const thinking = addBubble("bot", "Thinking...");
+  try {
+    const response = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message })
+    });
+    if (!response.ok) { thinking.textContent = "Error " + response.status; return; }
+    thinking.innerHTML = renderReply(await response.json());
+  } catch (e) {
+    thinking.textContent = "Network error";
+  } finally {
+    $("send").disabled = false;
+    loadTasks();
+    loadCalls();
+  }
+}
+
+$("msg").addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+loadTasks();
+loadCalls();
+</script>
+</body>
+</html>
